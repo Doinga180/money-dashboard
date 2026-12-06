@@ -51,7 +51,13 @@ const FREQS = [
 ];
 const billEvery = (b) => b.every || 1;
 const isDueInMonth = (b, m) => billEvery(b) === 1 || (((m - (b.startMonth || 0)) % billEvery(b)) + 12) % 12 === 0;
-const paidAmount = (log, b, key) => typeof log[key] === "number" ? log[key] : b.amount;
+const paidAmount = (log, b, key) => { const v = log[key]; return typeof v === "number" ? v : (v && typeof v.amt === "number") ? v.amt : b.amount; };
+const paidFrom = (log, key) => { const v = log[key]; return (v && typeof v === "object" && v.from) ? v.from : "cc"; };
+const PAY_LABEL = { cc: "PayPal CC", checking: "Wealthfront", checking2: "CCCU" };
+// Move money for a payment: card balance goes up, bank balances go down (sign -1 reverses it)
+const applyPay = (s, from, amt, sign = 1) => from === "checking" ? { ...s, checkingBalance: (s.checkingBalance||0) - sign*amt }
+  : from === "checking2" ? { ...s, checking2Balance: (s.checking2Balance||0) - sign*amt }
+  : { ...s, ccBalance: Math.max(0, (s.ccBalance||0) + sign*amt) };
 // Recurring bills marked paid this month (counted in Dashboard "Bills Out")
 const recurringPaidThisMonth = (state, m, y) => (state.recurringBills || []).reduce((sum, b) => {
   const key = `${b.id}-${y}-${m}`;
@@ -114,7 +120,12 @@ function SaveBtn({ color, label, onClick }) {
 
 function Dashboard({ state }) {
   const now = new Date();
-  const m = now.getMonth(), y = now.getFullYear(), today = now.getDate();
+  const today = now.getDate();
+  const [view, setView] = useState({ m: now.getMonth(), y: now.getFullYear() });
+  const m = view.m, y = view.y;
+  const isCurrent = m === now.getMonth() && y === now.getFullYear();
+  const shiftMonth = (d) => setView(v => { const t = v.y * 12 + v.m + d; return { m: ((t % 12) + 12) % 12, y: Math.floor(t / 12) }; });
+  const cm = now.getMonth(), cy = now.getFullYear();
   const inc = state.incomeEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
   const exp = state.expenseEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0) + recurringPaidThisMonth(state, m, y);
   const k = state.k401Entries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
@@ -122,7 +133,23 @@ function Dashboard({ state }) {
   const util = state.ccLimit > 0 ? Math.round((state.ccBalance / state.ccLimit) * 100) : 0;
   const utilColor = util <= 10 ? "#00C9A7" : util <= 29 ? "#FCC419" : "#FF6B6B";
   const closeDay = state.ccStatementDay;
-  const daysUntil = closeDay >= today ? closeDay - today : Math.ceil((new Date(y, m+1, closeDay) - now) / 86400000);
+  const daysUntil = closeDay >= today ? closeDay - today : Math.ceil((new Date(cy, cm+1, closeDay) - now) / 86400000);
+  // Where the money went this month: expenses by category + each paid recurring bill
+  const spend = {};
+  state.expenseEntries.filter(e => e.month === m && e.year === y).forEach(e => {
+    const c = EXPENSE_CATS.find(x => x.id === e.category);
+    const k2 = "cat-" + e.category;
+    spend[k2] = spend[k2] || { label: c ? c.label : "Other", icon: c ? c.icon : "📋", color: c ? c.color : "#94A3B8", amt: 0 };
+    spend[k2].amt += e.amount;
+  });
+  (state.recurringBills || []).forEach(b => {
+    const key = `${b.id}-${y}-${m}`;
+    const lg = state.recurringLog || {};
+    if (!lg[key]) return;
+    spend["bill-" + b.id] = { label: b.name + " (recurring)", icon: b.icon || "🔁", color: "#FF922B", amt: paidAmount(lg, b, key) };
+  });
+  const spendList = Object.values(spend).sort((a, b) => b.amt - a.amt);
+  const spendMax = spendList.length ? spendList[0].amt : 0;
   const totalCashback = state.expenseEntries.reduce((s,e) => s+e.amount, 0) * (state.ccCashbackRate / 100);
 
   const cashTotal = (state.checkingBalance||0) + (state.checking2Balance||0) + (state.pokerBankroll||0);
@@ -143,7 +170,14 @@ function Dashboard({ state }) {
           ))}
         </div>
       </Card>
-      <SectionHead label={`${MONTHS[m]} ${y} SNAPSHOT`} />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+        <SectionHead label={`${MONTHS[m]} ${y} SNAPSHOT`} />
+        <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+          <button onClick={() => shiftMonth(-1)} style={{ background: "#1A1F2E", border: "1px solid #2D3548", color: "#94A3B8", borderRadius: 8, padding: "4px 12px", cursor: "pointer", fontSize: 13, fontWeight: 700 }}>‹ Prev</button>
+          {!isCurrent && <button onClick={() => setView({ m: cm, y: cy })} style={{ background: "#00C9A722", border: "1px solid #00C9A744", color: "#00C9A7", borderRadius: 8, padding: "4px 10px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>This month</button>}
+          <button onClick={() => shiftMonth(1)} disabled={isCurrent} style={{ background: "#1A1F2E", border: "1px solid #2D3548", color: isCurrent ? "#2D3548" : "#94A3B8", borderRadius: 8, padding: "4px 12px", cursor: isCurrent ? "default" : "pointer", fontSize: 13, fontWeight: 700 }}>Next ›</button>
+        </div>
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {[
           { label: "Income In",  value: inc, color: "#00C9A7", icon: "↑" },
@@ -158,6 +192,21 @@ function Dashboard({ state }) {
           </Card>
         ))}
       </div>
+      <Card>
+        <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1, marginBottom: 10 }}>WHERE IT WENT - {MONTHS[m].toUpperCase()} {y}</div>
+        {spendList.length === 0 && <div style={{ color: "#475569", fontSize: 13 }}>No spending logged for this month.</div>}
+        {spendList.map(x => (
+          <div key={x.label} style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+              <span style={{ color: "#CBD5E1" }}>{x.icon} {x.label}</span>
+              <span style={{ color: x.color, fontWeight: 700, fontFamily: "monospace" }}>{fmtFull(x.amt)}</span>
+            </div>
+            <div style={{ background: "#0F1320", borderRadius: 99, height: 6, marginTop: 4, overflow: "hidden" }}>
+              <div style={{ width: `${spendMax ? (x.amt / spendMax) * 100 : 0}%`, height: "100%", background: x.color, borderRadius: 99 }} />
+            </div>
+          </div>
+        ))}
+      </Card>
       <SectionHead label="ACCOUNTS" color="#339AF0" />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         <Card style={{ borderColor: "#339AF033" }}>
@@ -578,6 +627,7 @@ function RecurringTab({ state, setState }) {
   const [fIcon, setFIcon] = useState("📺");
   const [fEvery, setFEvery] = useState(1);
   const [fStart, setFStart] = useState(thisMonth);
+  const [fPay, setFPay] = useState("cc");
   const bills = state.recurringBills || [];
   const log = state.recurringLog || {};
   const logKey = (id) => `${id}-${thisYear}-${thisMonth}`;
@@ -588,14 +638,14 @@ function RecurringTab({ state, setState }) {
   const totalDue = dueBills.reduce((s,b) => s+b.amount, 0);
   const totalPaid = dueBills.filter(b => isPaid(b.id)).reduce((s,b) => s+paidAmount(log, b, logKey(b.id)), 0);
   const monthlyAvg = activeBills.reduce((s,b) => s + b.amount / billEvery(b), 0);
-  const openAdd = () => { setFName(""); setFAmount(""); setFCat("subscriptions"); setFDue(1); setFIcon("📺"); setFEvery(1); setFStart(thisMonth); setEditBill(null); setShowAdd(true); };
-  const openEdit = (b) => { setFName(b.name); setFAmount(String(b.amount)); setFCat(b.category); setFDue(b.dueDay); setFIcon(b.icon||"📺"); setFEvery(billEvery(b)); setFStart(b.startMonth ?? thisMonth); setEditBill(b.id); setShowAdd(true); };
+  const openAdd = () => { setFName(""); setFAmount(""); setFCat("subscriptions"); setFDue(1); setFIcon("📺"); setFEvery(1); setFStart(thisMonth); setFPay("cc"); setEditBill(null); setShowAdd(true); };
+  const openEdit = (b) => { setFName(b.name); setFAmount(String(b.amount)); setFCat(b.category); setFDue(b.dueDay); setFIcon(b.icon||"📺"); setFEvery(billEvery(b)); setFStart(b.startMonth ?? thisMonth); setFPay(b.payFrom || "cc"); setEditBill(b.id); setShowAdd(true); };
   const saveBill = () => {
     if (!fName || !fAmount || isNaN(+fAmount)) return;
     setState(s => {
       const existing = s.recurringBills || [];
-      if (editBill) return { ...s, recurringBills: existing.map(b => b.id===editBill ? { ...b, name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart } : b) };
-      return { ...s, recurringBills: [...existing, { id: Date.now(), name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart, active: true }] };
+      if (editBill) return { ...s, recurringBills: existing.map(b => b.id===editBill ? { ...b, name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart, payFrom: fPay } : b) };
+      return { ...s, recurringBills: [...existing, { id: Date.now(), name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart, payFrom: fPay, active: true }] };
     });
     setShowAdd(false);
   };
@@ -603,9 +653,10 @@ function RecurringTab({ state, setState }) {
     const key = logKey(bill.id);
     setState(s => {
       const l = { ...(s.recurringLog||{}) };
-      if (l[key]) { const amt = paidAmount(l, bill, key); delete l[key]; return { ...s, recurringLog: l, ccBalance: Math.max(0, s.ccBalance - amt) }; }
-      l[key] = bill.amount;
-      return { ...s, recurringLog: l, ccBalance: s.ccBalance + bill.amount };
+      if (l[key]) { const amt = paidAmount(l, bill, key); const from = paidFrom(l, key); delete l[key]; return applyPay({ ...s, recurringLog: l }, from, amt, -1); }
+      const from = bill.payFrom || "cc";
+      l[key] = { amt: bill.amount, from };
+      return applyPay({ ...s, recurringLog: l }, from, bill.amount, 1);
     });
   };
   const daysUntilDue = (dueDay) => dueDay >= today ? dueDay - today : Math.ceil((new Date(thisYear, thisMonth+1, dueDay) - now) / 86400000);
@@ -666,7 +717,7 @@ function RecurringTab({ state, setState }) {
                   <span style={{ color: paid ? "#64748B" : "#F1F5F9", fontSize: 14, fontWeight: 600, textDecoration: paid ? "line-through" : "none" }}>{bill.name}</span>
                   {urgent && <span style={{ background: "#FF6B6B22", border: "1px solid #FF6B6B44", color: "#FF6B6B", fontSize: 9, fontWeight: 700, borderRadius: 4, padding: "1px 5px" }}>DUE SOON</span>}
                 </div>
-                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - {due ? `Due in ${days}d` : `Next charge ${MONTHS[next.getMonth()]} ${next.getDate()}`}</div>
+                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - {PAY_LABEL[bill.payFrom || "cc"]} - {due ? `Due in ${days}d` : `Next charge ${MONTHS[next.getMonth()]} ${next.getDate()}`}</div>
                 {every > 1 && <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{FREQS.find(f => f.every === every)?.label} - {fmtFull(bill.amount / every)}/mo</div>}
               </div>
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
@@ -707,6 +758,12 @@ function RecurringTab({ state, setState }) {
           </select>
           <Label>DUE DAY OF MONTH</Label>
           <input type="number" min="1" max="28" value={fDue} onChange={e => setFDue(+e.target.value)} style={iStyle()} />
+          <Label>PAID FROM</Label>
+          <div style={{ display: "flex", gap: 8 }}>
+            {[{ val: "cc", label: "PayPal CC" }, { val: "checking", label: "Wealthfront" }, { val: "checking2", label: "CCCU" }].map(opt => (
+              <button key={opt.val} onClick={() => setFPay(opt.val)} style={{ flex: 1, background: fPay===opt.val ? "#FF922B33" : "#0F1320", border: `1px solid ${fPay===opt.val ? "#FF922B" : "#2D3548"}`, color: fPay===opt.val ? "#FF922B" : "#64748B", borderRadius: 8, padding: "8px 4px", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{opt.label}</button>
+            ))}
+          </div>
           <SaveBtn color="#FF922B" label={editBill ? "Save Changes" : "Add Bill"} onClick={saveBill} />
         </Modal>
       )}
