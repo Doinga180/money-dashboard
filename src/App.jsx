@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 const INCOME_CATS = [
   { id: "w2",         label: "W-2 Work",    icon: "💼", color: "#00C9A7" },
@@ -807,6 +807,75 @@ function K401Tab({ state, setState }) {
   );
 }
 
+// Backup: Export saves all data to a file; Import replaces this device's data with a file
+function BackupBar({ state, setState }) {
+  const [pending, setPending] = useState(null);
+  const [msg, setMsg] = useState("");
+  const fileRef = useRef(null);
+  const p2 = (n) => String(n).padStart(2, "0");
+
+  const doExport = () => {
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${p2(now.getMonth()+1)}-${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}`;
+    const payload = { app: "money-dashboard", version: "fin_v3", exportedAt: now.toISOString(), data: state };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `money-dashboard-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setMsg(`Exported ${now.toLocaleString()}`);
+  };
+
+  const onFile = (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const p = JSON.parse(r.result);
+        const data = p && p.app === "money-dashboard" ? p.data : p;
+        if (!data || typeof data !== "object" || !Array.isArray(data.incomeEntries) || !Array.isArray(data.expenseEntries)) throw new Error("bad");
+        setPending({ data, exportedAt: p.exportedAt, name: f.name });
+      } catch { setMsg("That file isn't a Money Dashboard backup. Nothing changed."); }
+    };
+    r.readAsText(f);
+  };
+
+  const btn = { background: "#1A1F2E", border: "1px solid #2D3548", color: "#94A3B8", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" };
+
+  return (
+    <div style={{ marginLeft: "auto", textAlign: "right" }}>
+      <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+        <button onClick={doExport} style={btn}>⬆️ Export</button>
+        <button onClick={() => fileRef.current && fileRef.current.click()} style={btn}>⬇️ Import</button>
+        <input ref={fileRef} type="file" accept=".json,application/json" onChange={onFile} style={{ display: "none" }} />
+      </div>
+      {msg && <div style={{ color: "#64748B", fontSize: 10, marginTop: 4 }}>{msg}</div>}
+      {pending && (
+        <div style={{ textAlign: "left" }}>
+        <Modal title="Replace data on this device?" icon="⬇️" onClose={() => setPending(null)}>
+          <div style={{ color: "#94A3B8", fontSize: 13, lineHeight: 1.5, textAlign: "left" }}>
+            Everything on this device will be replaced with the backup
+            {pending.exportedAt ? <> exported <b style={{ color: "#F1F5F9" }}>{new Date(pending.exportedAt).toLocaleString()}</b></> : <> in <b style={{ color: "#F1F5F9" }}>{pending.name}</b></>}.
+            <br />Only do this if that backup is your newest data.
+          </div>
+          <SaveBtn color="#FF6B6B" label="Replace with Backup" onClick={() => {
+            setState({ ...INIT, ...pending.data });
+            setMsg(`Imported ${new Date().toLocaleString()}`);
+            setPending(null);
+          }} />
+        </Modal>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState(load);
   const [tab, setTab] = useState(0);
@@ -836,6 +905,7 @@ export default function App() {
               <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Money Dashboard</h1>
               <div style={{ color: "#475569", fontSize: 11 }}>Income - Expenses - Accounts - 401(k)</div>
             </div>
+            <BackupBar state={state} setState={setState} />
           </div>
           <div style={{ display: "flex", overflowX: "auto", paddingBottom: 1 }}>
             {TABS.map((t, i) => (
