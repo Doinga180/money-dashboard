@@ -125,8 +125,24 @@ function Dashboard({ state }) {
   const daysUntil = closeDay >= today ? closeDay - today : Math.ceil((new Date(y, m+1, closeDay) - now) / 86400000);
   const totalCashback = state.expenseEntries.reduce((s,e) => s+e.amount, 0) * (state.ccCashbackRate / 100);
 
+  const cashTotal = (state.checkingBalance||0) + (state.checking2Balance||0) + (state.pokerBankroll||0);
+  const investTotal = (state.k401AccountBalance||0) + (state.fidelityBalance||0);
+  const netWorth = cashTotal + investTotal - (state.ccBalance||0);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <Card style={{ borderColor: "#00C9A755", textAlign: "center", padding: "18px 16px" }}>
+        <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>NET WORTH</div>
+        <div style={{ color: netWorth >= 0 ? "#00C9A7" : "#FF6B6B", fontSize: 32, fontWeight: 800, fontFamily: "monospace", margin: "4px 0 10px" }}>{fmtFull(netWorth)}</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+          {[{ l: "Cash", v: cashTotal, c: "#339AF0" }, { l: "Investments", v: investTotal, c: "#845EF7" }, { l: "Card owed", v: -(state.ccBalance||0), c: "#FF6B6B" }].map(x => (
+            <div key={x.l}>
+              <div style={{ color: x.c, fontSize: 13, fontWeight: 700, fontFamily: "monospace" }}>{x.v < 0 ? "-" : ""}{fmt(x.v)}</div>
+              <div style={{ color: "#64748B", fontSize: 10, marginTop: 2 }}>{x.l}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
       <SectionHead label={`${MONTHS[m]} ${y} SNAPSHOT`} />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {[
