@@ -41,6 +41,22 @@ const INIT = {
 const fmt = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(n || 0));
 const fmtFull = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(n || 0);
 
+const FREQS = [
+  { every: 1,  label: "Monthly" },
+  { every: 3,  label: "Every 3 months" },
+  { every: 6,  label: "Every 6 months" },
+  { every: 12, label: "Yearly" },
+];
+const billEvery = (b) => b.every || 1;
+const isDueInMonth = (b, m) => billEvery(b) === 1 || (((m - (b.startMonth || 0)) % billEvery(b)) + 12) % 12 === 0;
+const paidAmount = (log, b, key) => typeof log[key] === "number" ? log[key] : b.amount;
+// Recurring bills marked paid this month (counted in Dashboard "Bills Out")
+const recurringPaidThisMonth = (state, m, y) => (state.recurringBills || []).reduce((sum, b) => {
+  const key = `${b.id}-${y}-${m}`;
+  const log = state.recurringLog || {};
+  return log[key] ? sum + paidAmount(log, b, key) : sum;
+}, 0);
+
 function load() {
   try { return { ...INIT, ...JSON.parse(localStorage.getItem("fin_v3") || "{}") }; }
   catch { return INIT; }
@@ -98,7 +114,7 @@ function Dashboard({ state }) {
   const now = new Date();
   const m = now.getMonth(), y = now.getFullYear(), today = now.getDate();
   const inc = state.incomeEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
-  const exp = state.expenseEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
+  const exp = state.expenseEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0) + recurringPaidThisMonth(state, m, y);
   const k = state.k401Entries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
   const net = inc - exp - k;
   const util = state.ccLimit > 0 ? Math.round((state.ccBalance / state.ccLimit) * 100) : 0;
@@ -486,21 +502,26 @@ function RecurringTab({ state, setState }) {
   const [fCat, setFCat] = useState("subscriptions");
   const [fDue, setFDue] = useState(1);
   const [fIcon, setFIcon] = useState("📺");
+  const [fEvery, setFEvery] = useState(1);
+  const [fStart, setFStart] = useState(thisMonth);
   const bills = state.recurringBills || [];
   const log = state.recurringLog || {};
   const logKey = (id) => `${id}-${thisYear}-${thisMonth}`;
   const isPaid = (id) => !!log[logKey(id)];
   const activeBills = bills.filter(b => b.active !== false);
-  const totalMonthly = activeBills.reduce((s,b) => s+b.amount, 0);
-  const totalPaid = activeBills.filter(b => isPaid(b.id)).reduce((s,b) => s+b.amount, 0);
-  const openAdd = () => { setFName(""); setFAmount(""); setFCat("subscriptions"); setFDue(1); setFIcon("📺"); setEditBill(null); setShowAdd(true); };
-  const openEdit = (b) => { setFName(b.name); setFAmount(String(b.amount)); setFCat(b.category); setFDue(b.dueDay); setFIcon(b.icon||"📺"); setEditBill(b.id); setShowAdd(true); };
+  const dueNow = (b) => isDueInMonth(b, thisMonth);
+  const dueBills = activeBills.filter(dueNow);
+  const totalDue = dueBills.reduce((s,b) => s+b.amount, 0);
+  const totalPaid = dueBills.filter(b => isPaid(b.id)).reduce((s,b) => s+paidAmount(log, b, logKey(b.id)), 0);
+  const monthlyAvg = activeBills.reduce((s,b) => s + b.amount / billEvery(b), 0);
+  const openAdd = () => { setFName(""); setFAmount(""); setFCat("subscriptions"); setFDue(1); setFIcon("📺"); setFEvery(1); setFStart(thisMonth); setEditBill(null); setShowAdd(true); };
+  const openEdit = (b) => { setFName(b.name); setFAmount(String(b.amount)); setFCat(b.category); setFDue(b.dueDay); setFIcon(b.icon||"📺"); setFEvery(billEvery(b)); setFStart(b.startMonth ?? thisMonth); setEditBill(b.id); setShowAdd(true); };
   const saveBill = () => {
     if (!fName || !fAmount || isNaN(+fAmount)) return;
     setState(s => {
       const existing = s.recurringBills || [];
-      if (editBill) return { ...s, recurringBills: existing.map(b => b.id===editBill ? { ...b, name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon } : b) };
-      return { ...s, recurringBills: [...existing, { id: Date.now(), name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, active: true }] };
+      if (editBill) return { ...s, recurringBills: existing.map(b => b.id===editBill ? { ...b, name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart } : b) };
+      return { ...s, recurringBills: [...existing, { id: Date.now(), name: fName, amount: +fAmount, category: fCat, dueDay: +fDue, icon: fIcon, every: +fEvery, startMonth: +fStart, active: true }] };
     });
     setShowAdd(false);
   };
@@ -508,19 +529,27 @@ function RecurringTab({ state, setState }) {
     const key = logKey(bill.id);
     setState(s => {
       const l = { ...(s.recurringLog||{}) };
-      if (l[key]) { delete l[key]; return { ...s, recurringLog: l, ccBalance: Math.max(0, s.ccBalance - bill.amount) }; }
-      l[key] = true;
+      if (l[key]) { const amt = paidAmount(l, bill, key); delete l[key]; return { ...s, recurringLog: l, ccBalance: Math.max(0, s.ccBalance - amt) }; }
+      l[key] = bill.amount;
       return { ...s, recurringLog: l, ccBalance: s.ccBalance + bill.amount };
     });
   };
   const daysUntilDue = (dueDay) => dueDay >= today ? dueDay - today : Math.ceil((new Date(thisYear, thisMonth+1, dueDay) - now) / 86400000);
-  const sorted = [...activeBills].sort((a,b) => { const ap=isPaid(a.id),bp=isPaid(b.id); if(ap!==bp) return ap?1:-1; return a.dueDay-b.dueDay; });
+  // Next charge date for a bill (this month if due and not past, otherwise the next month in its cycle)
+  const nextCharge = (b) => {
+    for (let i = 0; i <= 12; i++) {
+      const m = (thisMonth + i) % 12, y = thisYear + Math.floor((thisMonth + i) / 12);
+      if (isDueInMonth(b, m) && (i > 0 || b.dueDay >= today)) return new Date(y, m, b.dueDay);
+    }
+    return new Date(thisYear, thisMonth, b.dueDay);
+  };
+  const sorted = [...activeBills].sort((a,b) => { const ad=dueNow(a),bd=dueNow(b); if(ad!==bd) return ad?-1:1; const ap=isPaid(a.id),bp=isPaid(b.id); if(ap!==bp) return ap?1:-1; return a.dueDay-b.dueDay; });
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <SectionHead label="RECURRING BILLS" color="#FF922B" />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-        {[{ label: "Monthly Total", value: totalMonthly, color: "#FF922B" }, { label: "Paid", value: totalPaid, color: "#00C9A7" }, { label: "Still Owed", value: totalMonthly-totalPaid, color: totalMonthly-totalPaid > 0 ? "#FF6B6B" : "#475569" }].map(c => (
+        {[{ label: "Due This Month", value: totalDue, color: "#FF922B" }, { label: "Paid", value: totalPaid, color: "#00C9A7" }, { label: "Still Owed", value: totalDue-totalPaid, color: totalDue-totalPaid > 0.005 ? "#FF6B6B" : "#475569" }].map(c => (
           <Card key={c.label} style={{ textAlign: "center", padding: "12px 8px" }}>
             <div style={{ color: c.color, fontSize: 18, fontWeight: 800, fontFamily: "monospace" }}>{fmt(c.value)}</div>
             <div style={{ color: "#64748B", fontSize: 9, fontWeight: 700, letterSpacing: 1, marginTop: 3 }}>{c.label.toUpperCase()}</div>
@@ -530,23 +559,32 @@ function RecurringTab({ state, setState }) {
       {activeBills.length > 0 && (
         <Card style={{ padding: "12px 16px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-            <span style={{ color: "#CBD5E1", fontSize: 12, fontWeight: 600 }}>{activeBills.filter(b=>isPaid(b.id)).length} of {activeBills.length} paid for {MONTHS[thisMonth]}</span>
-            <span style={{ color: "#00C9A7", fontSize: 12, fontWeight: 700 }}>{Math.round((totalPaid/(totalMonthly||1))*100)}%</span>
+            <span style={{ color: "#CBD5E1", fontSize: 12, fontWeight: 600 }}>{dueBills.filter(b=>isPaid(b.id)).length} of {dueBills.length} paid for {MONTHS[thisMonth]}</span>
+            <span style={{ color: "#00C9A7", fontSize: 12, fontWeight: 700 }}>{Math.round((totalPaid/(totalDue||1))*100)}%</span>
           </div>
           <div style={{ background: "#0F1320", borderRadius: 99, height: 8, overflow: "hidden" }}>
-            <div style={{ width: `${Math.min((totalPaid/(totalMonthly||1))*100,100)}%`, height: "100%", background: "#00C9A7", borderRadius: 99 }} />
+            <div style={{ width: `${Math.min((totalPaid/(totalDue||1))*100,100)}%`, height: "100%", background: "#00C9A7", borderRadius: 99 }} />
           </div>
+        </Card>
+      )}
+      {activeBills.length > 0 && (
+        <Card style={{ padding: "10px 16px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span style={{ color: "#64748B", fontSize: 12, fontWeight: 600 }}>Monthly average (6-month & yearly bills spread out)</span>
+          <span style={{ color: "#FF922B", fontWeight: 800, fontFamily: "monospace", fontSize: 15 }}>{fmtFull(monthlyAvg)}</span>
         </Card>
       )}
       <button onClick={openAdd} style={{ background: "#FF922B22", border: "1px solid #FF922B44", color: "#FF922B", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>+ Add Recurring Bill</button>
       {sorted.length === 0 && <Card style={{ textAlign: "center", padding: 32 }}><div style={{ fontSize: 32, marginBottom: 8 }}>🔁</div><div style={{ color: "#64748B", fontSize: 14 }}>No recurring bills yet.</div></Card>}
       {sorted.map(bill => {
         const paid = isPaid(bill.id);
-        const days = daysUntilDue(bill.dueDay);
-        const urgent = !paid && days <= 3;
+        const due = dueNow(bill);
+        const every = billEvery(bill);
+        const next = nextCharge(bill);
+        const days = due ? daysUntilDue(bill.dueDay) : Math.ceil((next - now) / 86400000);
+        const urgent = due && !paid && days <= 3;
         const cat = EXPENSE_CATS.find(c => c.id === bill.category);
         return (
-          <Card key={bill.id} style={{ borderColor: paid ? "#00C9A722" : urgent ? "#FF6B6B44" : "#2D3548", opacity: paid ? 0.75 : 1 }}>
+          <Card key={bill.id} style={{ borderColor: paid ? "#00C9A722" : urgent ? "#FF6B6B44" : "#2D3548", opacity: paid || !due ? 0.75 : 1 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <span style={{ fontSize: 24, flexShrink: 0 }}>{bill.icon||"📋"}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -554,14 +592,15 @@ function RecurringTab({ state, setState }) {
                   <span style={{ color: paid ? "#64748B" : "#F1F5F9", fontSize: 14, fontWeight: 600, textDecoration: paid ? "line-through" : "none" }}>{bill.name}</span>
                   {urgent && <span style={{ background: "#FF6B6B22", border: "1px solid #FF6B6B44", color: "#FF6B6B", fontSize: 9, fontWeight: 700, borderRadius: 4, padding: "1px 5px" }}>DUE SOON</span>}
                 </div>
-                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - Due in {days}d</div>
+                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - {due ? `Due in ${days}d` : `Next charge ${MONTHS[next.getMonth()]} ${next.getDate()}`}</div>
+                {every > 1 && <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{FREQS.find(f => f.every === every)?.label} - {fmtFull(bill.amount / every)}/mo</div>}
               </div>
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
-                <span style={{ color: paid ? "#64748B" : "#FF922B", fontWeight: 800, fontFamily: "monospace", fontSize: 16 }}>{fmtFull(bill.amount)}</span>
+                <span style={{ color: paid || !due ? "#64748B" : "#FF922B", fontWeight: 800, fontFamily: "monospace", fontSize: 16 }}>{fmtFull(bill.amount)}</span>
                 <div style={{ display: "flex", gap: 6 }}>
                   <button onClick={() => openEdit(bill)} style={{ background: "transparent", border: "1px solid #2D3548", color: "#64748B", borderRadius: 6, padding: "3px 8px", cursor: "pointer", fontSize: 11 }}>Edit</button>
                   <button onClick={() => setState(s => ({ ...s, recurringBills: (s.recurringBills||[]).filter(b => b.id !== bill.id) }))} style={{ background: "transparent", border: "1px solid #2D3548", color: "#EF4444", borderRadius: 6, padding: "3px 8px", cursor: "pointer", fontSize: 11 }}>Del</button>
-                  <button onClick={() => togglePaid(bill)} style={{ background: paid ? "#00C9A722" : "#FF922B22", border: `1px solid ${paid ? "#00C9A744" : "#FF922B44"}`, color: paid ? "#00C9A7" : "#FF922B", borderRadius: 6, padding: "3px 10px", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>{paid ? "Paid" : "Mark Paid"}</button>
+                  {due && <button onClick={() => togglePaid(bill)} style={{ background: paid ? "#00C9A722" : "#FF922B22", border: `1px solid ${paid ? "#00C9A744" : "#FF922B44"}`, color: paid ? "#00C9A7" : "#FF922B", borderRadius: 6, padding: "3px 10px", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>{paid ? "Paid" : "Mark Paid"}</button>}
                 </div>
               </div>
             </div>
@@ -576,7 +615,17 @@ function RecurringTab({ state, setState }) {
           </div>
           <Label>BILL NAME</Label>
           <input autoFocus type="text" placeholder="e.g. Netflix, Xfinity..." value={fName} onChange={e => setFName(e.target.value)} style={iStyle()} />
-          <Label>MONTHLY AMOUNT ($)</Label>
+          <Label>HOW OFTEN</Label>
+          <select value={fEvery} onChange={e => setFEvery(+e.target.value)} style={iStyle()}>
+            {FREQS.map(f => <option key={f.every} value={f.every}>{f.label}</option>)}
+          </select>
+          {fEvery > 1 && <>
+            <Label>MONTH OF A CHARGE</Label>
+            <select value={fStart} onChange={e => setFStart(+e.target.value)} style={iStyle()}>
+              {MONTHS.map((mo, i) => <option key={mo} value={i}>{mo}</option>)}
+            </select>
+          </>}
+          <Label>{fEvery > 1 ? "AMOUNT PER CHARGE ($)" : "MONTHLY AMOUNT ($)"}</Label>
           <input type="number" placeholder="0.00" step="0.01" value={fAmount} onChange={e => setFAmount(e.target.value)} style={iStyle({ fontSize: 20, fontWeight: 700 })} />
           <Label>CATEGORY</Label>
           <select value={fCat} onChange={e => setFCat(e.target.value)} style={iStyle()}>
