@@ -14,13 +14,17 @@ const EXPENSE_CATS = [
   { id: "transport",     label: "Transportation",   icon: "🚗", color: "#74C0FC" },
   { id: "insurance",     label: "Insurance",        icon: "🛡️", color: "#DA77F2" },
   { id: "subscriptions", label: "Yearly / Other",   icon: "📅", color: "#FF6B6B" },
-  { id: "other",         label: "Other Bills",      icon: "📋", color: "#94A3B8" },
+  { id: "fitness",       label: "Fitness",          icon: "🏋️", color: "#51CF66" },
+  { id: "entertainment", label: "Entertainment",    icon: "🎬", color: "#F783AC" },
+  { id: "medical",       label: "Medical Copay",    icon: "🩹", color: "#FF8787" },
+  { id: "personal",      label: "Personal Care",    icon: "💈", color: "#E599F7" },
+  { id: "other",         label: "Miscellaneous",    icon: "🧩", color: "#94A3B8" },
 ];
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-const TABS = ["Dashboard","Accounts","Credit Card","Income","Expenses","Recurring","401(k)"];
+const TABS = ["Dashboard","Accounts","Credit Cards","Income","Variable","Fixed","401(k) & HSA"];
 const TAB_ICONS = ["📊","🏦","💳","💵","📋","🔁","🏦"];
-const BILL_ICONS = ["📺","📡","🌐","💧","⚡","🔥","🏠","📱","🎵","🎮","🚗","🛡️","💊","🐾","📰","☁️","🏋️","💳"];
+const BILL_ICONS = ["📺","📡","🌐","💧","⚡","🔥","🏠","📱","🎵","🎮","🚗","🛡️","💊","🐾","📰","☁️","🏋️","💳","🎬","📦"];
 
 const INIT = {
   incomeEntries: [],
@@ -38,6 +42,11 @@ const INIT = {
   fidelityBalance: 0,
   pokerBankroll: 0,
   payments: [],
+  amzBalance: 0,
+  amzLimit: 0,
+  amzStatementDay: 1,
+  hsaEntries: [],
+  hsaBalance: 0,
 };
 
 const fmt = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(n || 0));
@@ -53,11 +62,15 @@ const billEvery = (b) => b.every || 1;
 const isDueInMonth = (b, m) => billEvery(b) === 1 || (((m - (b.startMonth || 0)) % billEvery(b)) + 12) % 12 === 0;
 const paidAmount = (log, b, key) => { const v = log[key]; return typeof v === "number" ? v : (v && typeof v.amt === "number") ? v.amt : b.amount; };
 const paidFrom = (log, key) => { const v = log[key]; return (v && typeof v === "object" && v.from) ? v.from : "cc"; };
-const PAY_LABEL = { cc: "PayPal CC", checking: "Wealthfront", checking2: "CCCU" };
+const PAY_LABEL = { cc: "PayPal CC", amz: "Amazon Card", checking: "Wealthfront", checking2: "CCCU" };
+const PAY_OPTS = ["cc", "amz", "checking", "checking2"];
+const isCard = (pf) => pf === "cc" || pf === "amz";
 // Move money for a payment: card balance goes up, bank balances go down (sign -1 reverses it)
-const applyPay = (s, from, amt, sign = 1) => from === "checking" ? { ...s, checkingBalance: (s.checkingBalance||0) - sign*amt }
-  : from === "checking2" ? { ...s, checking2Balance: (s.checking2Balance||0) - sign*amt }
-  : { ...s, ccBalance: Math.max(0, (s.ccBalance||0) + sign*amt) };
+const r2 = (n) => Math.round((n || 0) * 100) / 100;
+const applyPay = (s, from, amt, sign = 1) => from === "checking" ? { ...s, checkingBalance: r2((s.checkingBalance||0) - sign*amt) }
+  : from === "checking2" ? { ...s, checking2Balance: r2((s.checking2Balance||0) - sign*amt) }
+  : from === "amz" ? { ...s, amzBalance: r2(Math.max(0, (s.amzBalance||0) + sign*amt)) }
+  : { ...s, ccBalance: r2(Math.max(0, (s.ccBalance||0) + sign*amt)) };
 // Recurring bills marked paid this month (counted in Dashboard "Bills Out")
 const recurringPaidThisMonth = (state, m, y) => (state.recurringBills || []).reduce((sum, b) => {
   const key = `${b.id}-${y}-${m}`;
@@ -118,18 +131,48 @@ function SaveBtn({ color, label, onClick }) {
   return <button onClick={onClick} style={{ marginTop: 16, width: "100%", background: color, border: "none", color: "#fff", borderRadius: 8, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>{label}</button>;
 }
 
+// Choose which card or account a charge goes on (cards add to the balance owed, bank accounts go down)
+function PayPicker({ value, onChange, color }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+      {PAY_OPTS.map(v => (
+        <button key={v} onClick={() => onChange(v)} style={{ background: value===v ? color+"33" : "#0F1320", border: `1px solid ${value===v ? color : "#2D3548"}`, color: value===v ? color : "#64748B", borderRadius: 8, padding: "8px 4px", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{PAY_LABEL[v]}</button>
+      ))}
+    </div>
+  );
+}
+
+function MonthNav({ view, setView, color = "#00C9A7" }) {
+  const now = new Date();
+  const cm = now.getMonth(), cy = now.getFullYear();
+  const isCurrent = view.m === cm && view.y === cy;
+  const shift = (d) => setView(v => { const t = v.y * 12 + v.m + d; return { m: ((t % 12) + 12) % 12, y: Math.floor(t / 12) }; });
+  const b = { background: "#1A1F2E", border: "1px solid #2D3548", color: "#94A3B8", borderRadius: 8, padding: "4px 12px", cursor: "pointer", fontSize: 13, fontWeight: 700 };
+  return (
+    <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+      <button onClick={() => shift(-1)} style={b}>‹ Prev</button>
+      {!isCurrent && <button onClick={() => setView({ m: cm, y: cy })} style={{ ...b, background: color+"22", border: `1px solid ${color}44`, color, fontSize: 12, padding: "4px 10px" }}>This month</button>}
+      <button onClick={() => shift(1)} disabled={isCurrent} style={{ ...b, color: isCurrent ? "#2D3548" : "#94A3B8", cursor: isCurrent ? "default" : "pointer" }}>Next ›</button>
+    </div>
+  );
+}
+
 function Dashboard({ state }) {
   const now = new Date();
   const today = now.getDate();
   const [view, setView] = useState({ m: now.getMonth(), y: now.getFullYear() });
   const m = view.m, y = view.y;
-  const isCurrent = m === now.getMonth() && y === now.getFullYear();
-  const shiftMonth = (d) => setView(v => { const t = v.y * 12 + v.m + d; return { m: ((t % 12) + 12) % 12, y: Math.floor(t / 12) }; });
   const cm = now.getMonth(), cy = now.getFullYear();
   const inc = state.incomeEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
-  const exp = state.expenseEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0) + recurringPaidThisMonth(state, m, y);
+  const varExp = state.expenseEntries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
+  const exp = varExp + recurringPaidThisMonth(state, m, y);
   const k = state.k401Entries.filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
-  const net = inc - exp - k;
+  const hsa = (state.hsaEntries || []).filter(e => e.month === m && e.year === y).reduce((s,e) => s+e.amount, 0);
+  // 401(k) and HSA come out before the paycheck hits Wealthfront, so they don't reduce Net Cash
+  const net = inc - exp;
+  // True monthly cost: this month's variable spending + every fixed bill spread out per month
+  const fixedMonthly = (state.recurringBills || []).filter(b => b.active !== false).reduce((s,b) => s + b.amount / billEvery(b), 0);
+  const trueCost = varExp + fixedMonthly;
   const util = state.ccLimit > 0 ? Math.round((state.ccBalance / state.ccLimit) * 100) : 0;
   const utilColor = util <= 10 ? "#00C9A7" : util <= 29 ? "#FCC419" : "#FF6B6B";
   const closeDay = state.ccStatementDay;
@@ -150,11 +193,12 @@ function Dashboard({ state }) {
   });
   const spendList = Object.values(spend).sort((a, b) => b.amt - a.amt);
   const spendMax = spendList.length ? spendList[0].amt : 0;
-  const totalCashback = state.expenseEntries.reduce((s,e) => s+e.amount, 0) * (state.ccCashbackRate / 100);
+  const totalCashback = state.expenseEntries.filter(e => (e.payFrom || "cc") === "cc").reduce((s,e) => s+e.amount, 0) * (state.ccCashbackRate / 100);
 
   const cashTotal = (state.checkingBalance||0) + (state.checking2Balance||0) + (state.pokerBankroll||0);
-  const investTotal = (state.k401AccountBalance||0) + (state.fidelityBalance||0);
-  const netWorth = cashTotal + investTotal - (state.ccBalance||0);
+  const investTotal = (state.k401AccountBalance||0) + (state.fidelityBalance||0) + (state.hsaBalance||0);
+  const cardsOwed = (state.ccBalance||0) + (state.amzBalance||0);
+  const netWorth = cashTotal + investTotal - cardsOwed;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -162,7 +206,7 @@ function Dashboard({ state }) {
         <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>NET WORTH</div>
         <div style={{ color: netWorth >= 0 ? "#00C9A7" : "#FF6B6B", fontSize: 32, fontWeight: 800, fontFamily: "monospace", margin: "4px 0 10px" }}>{fmtFull(netWorth)}</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-          {[{ l: "Cash", v: cashTotal, c: "#339AF0" }, { l: "Investments", v: investTotal, c: "#845EF7" }, { l: "Card owed", v: -(state.ccBalance||0), c: "#FF6B6B" }].map(x => (
+          {[{ l: "Cash", v: cashTotal, c: "#339AF0" }, { l: "Investments", v: investTotal, c: "#845EF7" }, { l: "Cards owed", v: -cardsOwed, c: "#FF6B6B" }].map(x => (
             <div key={x.l}>
               <div style={{ color: x.c, fontSize: 13, fontWeight: 700, fontFamily: "monospace" }}>{x.v < 0 ? "-" : ""}{fmt(x.v)}</div>
               <div style={{ color: "#64748B", fontSize: 10, marginTop: 2 }}>{x.l}</div>
@@ -172,23 +216,22 @@ function Dashboard({ state }) {
       </Card>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
         <SectionHead label={`${MONTHS[m]} ${y} SNAPSHOT`} />
-        <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-          <button onClick={() => shiftMonth(-1)} style={{ background: "#1A1F2E", border: "1px solid #2D3548", color: "#94A3B8", borderRadius: 8, padding: "4px 12px", cursor: "pointer", fontSize: 13, fontWeight: 700 }}>‹ Prev</button>
-          {!isCurrent && <button onClick={() => setView({ m: cm, y: cy })} style={{ background: "#00C9A722", border: "1px solid #00C9A744", color: "#00C9A7", borderRadius: 8, padding: "4px 10px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>This month</button>}
-          <button onClick={() => shiftMonth(1)} disabled={isCurrent} style={{ background: "#1A1F2E", border: "1px solid #2D3548", color: isCurrent ? "#2D3548" : "#94A3B8", borderRadius: 8, padding: "4px 12px", cursor: isCurrent ? "default" : "pointer", fontSize: 13, fontWeight: 700 }}>Next ›</button>
-        </div>
+        <MonthNav view={view} setView={setView} />
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {[
           { label: "Income In",  value: inc, color: "#00C9A7", icon: "↑" },
-          { label: "Bills Out",  value: exp, color: "#FF6B6B", icon: "↓" },
-          { label: "401(k) Out", value: k,   color: "#845EF7", icon: "🏦" },
-          { label: "Net Cash",   value: net, color: net >= 0 ? "#00C9A7" : "#FF6B6B", icon: net >= 0 ? "✓" : "!" },
+          { label: "Bills Out",  value: exp, color: "#FF6B6B", icon: "↓", sub: "actually charged" },
+          { label: "Net Cash",   value: net, color: net >= 0 ? "#00C9A7" : "#FF6B6B", icon: net >= 0 ? "✓" : "!", sub: "income in - bills out" },
+          { label: "True Monthly Cost", value: trueCost, color: "#FF922B", icon: "📆", sub: "yearly bills spread out" },
+          { label: "401(k)",     value: k,   color: "#845EF7", icon: "🏦", sub: "saved from paycheck" },
+          { label: "HSA",        value: hsa, color: "#22B8CF", icon: "🩺", sub: "saved from paycheck" },
         ].map(c => (
           <Card key={c.label} style={{ textAlign: "center", padding: "14px 10px" }}>
             <div style={{ fontSize: 18 }}>{c.icon}</div>
-            <div style={{ color: c.color, fontSize: 20, fontWeight: 800, fontFamily: "monospace", margin: "4px 0" }}>{fmt(c.value)}</div>
+            <div style={{ color: c.color, fontSize: 20, fontWeight: 800, fontFamily: "monospace", margin: "4px 0" }}>{c.value < 0 ? "-" : ""}{fmt(c.value)}</div>
             <div style={{ color: "#64748B", fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>{c.label.toUpperCase()}</div>
+            {c.sub && <div style={{ color: "#475569", fontSize: 10, marginTop: 2 }}>{c.sub}</div>}
           </Card>
         ))}
       </div>
@@ -222,6 +265,15 @@ function Dashboard({ state }) {
           <div style={{ color: "#845EF7", fontSize: 20, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>{fmtFull(state.ccBalance)}</div>
           <div style={{ color: utilColor, fontSize: 10, marginTop: 4 }}>{util}% utilized</div>
         </Card>
+        <Card style={{ borderColor: "#FF922B33" }}>
+          <div style={{ color: "#64748B", fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>AMAZON CARD</div>
+          <div style={{ color: "#FF922B", fontSize: 20, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>{fmtFull(state.amzBalance || 0)}</div>
+          {state.amzLimit > 0 && <div style={{ color: "#64748B", fontSize: 10, marginTop: 4 }}>{Math.round(((state.amzBalance||0) / state.amzLimit) * 100)}% utilized</div>}
+        </Card>
+        <Card style={{ borderColor: "#22B8CF33" }}>
+          <div style={{ color: "#64748B", fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>HSA BALANCE</div>
+          <div style={{ color: "#22B8CF", fontSize: 20, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>{fmtFull(state.hsaBalance || 0)}</div>
+        </Card>
         <Card style={{ borderColor: "#845EF733" }}>
           <div style={{ color: "#64748B", fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>401(k) BALANCE</div>
           <div style={{ color: "#845EF7", fontSize: 20, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>{fmtFull(state.k401AccountBalance || 0)}</div>
@@ -252,7 +304,7 @@ function Dashboard({ state }) {
           <div>
             <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>TOTAL CASHBACK EARNED</div>
             <div style={{ color: "#FCC419", fontSize: 24, fontWeight: 800, fontFamily: "monospace", marginTop: 2 }}>{fmtFull(totalCashback)}</div>
-            <div style={{ color: "#64748B", fontSize: 11, marginTop: 4 }}>at {state.ccCashbackRate}% on tracked expenses</div>
+            <div style={{ color: "#64748B", fontSize: 11, marginTop: 4 }}>at {state.ccCashbackRate}% on PayPal CC expenses</div>
           </div>
           <div style={{ fontSize: 28 }}>💰</div>
         </div>
@@ -272,6 +324,7 @@ function CheckingTab({ state, setState }) {
   const [showPayment, setShowPayment] = useState(false);
   const [payAmt, setPayAmt] = useState("");
   const [payNote, setPayNote] = useState("");
+  const [payCard, setPayCard] = useState("cc");
   const recentPayments = (state.payments || []).filter(p => p.from === "checking").slice(-10).reverse();
 
   return (
@@ -295,13 +348,13 @@ function CheckingTab({ state, setState }) {
           <button onClick={() => { setOtherBal(state[key] || 0); setEditOther(key); }} style={{ background: o.color + "22", border: `1px solid ${o.color}44`, color: o.color, borderRadius: 8, padding: "8px 16px", cursor: "pointer", fontSize: 13, fontWeight: 600 }}>Update Balance</button>
         </Card>
       ))}
-      <button onClick={() => setShowPayment(true)} style={{ background: "#845EF722", border: "1px solid #845EF744", color: "#845EF7", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>💳 Record CC Payment (Wealthfront → PayPal CC)</button>
+      <button onClick={() => setShowPayment(true)} style={{ background: "#845EF722", border: "1px solid #845EF744", color: "#845EF7", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>💳 Record Card Payment (from Wealthfront)</button>
       {recentPayments.length > 0 && (
         <Card>
           <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1, marginBottom: 10 }}>RECENT PAYMENTS</div>
           {recentPayments.map(p => (
             <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "7px 0", borderBottom: "1px solid #2D3548" }}>
-              <div><div style={{ color: "#CBD5E1", fontSize: 13 }}>{p.note || "CC Payment"}</div><div style={{ color: "#64748B", fontSize: 11 }}>{p.date}</div></div>
+              <div><div style={{ color: "#CBD5E1", fontSize: 13 }}>{p.note || "CC Payment"}{p.to === "amz" ? " - Amazon Card" : " - PayPal CC"}</div><div style={{ color: "#64748B", fontSize: 11 }}>{p.date}</div></div>
               <div style={{ color: "#FF6B6B", fontWeight: 700, fontFamily: "monospace" }}>-{fmt(p.amount)}</div>
             </div>
           ))}
@@ -330,6 +383,12 @@ function CheckingTab({ state, setState }) {
       )}
       {showPayment && (
         <Modal title="Pay Credit Card" icon="💳" onClose={() => setShowPayment(false)}>
+          <Label>WHICH CARD</Label>
+          <div style={{ display: "flex", gap: 8 }}>
+            {["cc", "amz"].map(v => (
+              <button key={v} onClick={() => setPayCard(v)} style={{ flex: 1, background: payCard===v ? "#845EF733" : "#0F1320", border: `1px solid ${payCard===v ? "#845EF7" : "#2D3548"}`, color: payCard===v ? "#845EF7" : "#64748B", borderRadius: 8, padding: "8px 4px", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{PAY_LABEL[v]}</button>
+            ))}
+          </div>
           <Label>PAYMENT AMOUNT ($)</Label>
           <input autoFocus type="number" placeholder="0" value={payAmt} onChange={e => setPayAmt(e.target.value)} style={iStyle({ fontSize: 20, fontWeight: 700 })} />
           <Label>NOTE (optional)</Label>
@@ -337,7 +396,7 @@ function CheckingTab({ state, setState }) {
           <SaveBtn color="#845EF7" label="Record Payment" onClick={() => {
             if (!payAmt || isNaN(+payAmt)) return;
             const amt = +payAmt;
-            setState(s => ({ ...s, checkingBalance: s.checkingBalance - amt, ccBalance: Math.max(0, s.ccBalance - amt), payments: [...(s.payments||[]), { id: Date.now(), amount: amt, from: "checking", to: "paypal_cc", note: payNote || "CC Payment", date: new Date().toLocaleDateString() }] }));
+            setState(s => ({ ...applyPay(s, payCard, amt, -1), checkingBalance: r2(s.checkingBalance - amt), payments: [...(s.payments||[]), { id: Date.now(), amount: amt, from: "checking", to: payCard === "amz" ? "amz" : "paypal_cc", note: payNote || "Card Payment", date: new Date().toLocaleDateString() }] }));
             setShowPayment(false); setPayAmt(""); setPayNote("");
           }} />
         </Modal>
@@ -431,7 +490,73 @@ function CreditCardTab({ state, setState }) {
           <SaveBtn color="#845EF7" label="Save Settings" onClick={() => { setState(s => ({ ...s, ccStatementDay: closeDay, ccLimit: limit, ccCashbackRate: rate })); setShowSettings(false); }} />
         </Modal>
       )}
+      <AmazonCardSection state={state} setState={setState} />
     </div>
+  );
+}
+
+function AmazonCardSection({ state, setState }) {
+  const C = "#FF922B";
+  const [showCharge, setShowCharge] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [amt, setAmt] = useState("");
+  const [note, setNote] = useState("");
+  const [closeDay, setCloseDay] = useState(state.amzStatementDay || 1);
+  const [limit, setLimit] = useState(state.amzLimit || 0);
+  const [bal, setBal] = useState(state.amzBalance || 0);
+  const bal0 = state.amzBalance || 0, lim = state.amzLimit || 0;
+  const util = lim > 0 ? (bal0 / lim) * 100 : 0;
+  const utilColor = util <= 10 ? "#00C9A7" : util <= 29 ? "#FCC419" : "#FF6B6B";
+  return (
+    <>
+      <div style={{ marginTop: 10 }}><SectionHead label="AMAZON CARD" color={C} /></div>
+      <Card style={{ borderColor: C + "33" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>CURRENT BALANCE</div>
+            <div style={{ color: C, fontSize: 32, fontWeight: 800, fontFamily: "monospace", margin: "4px 0" }}>{fmtFull(bal0)}</div>
+            <div style={{ color: "#64748B", fontSize: 12 }}>{lim > 0 ? `of ${fmt(lim)} limit` : "Set your limit in Settings"}</div>
+          </div>
+          {lim > 0 && <div style={{ textAlign: "right" }}>
+            <div style={{ color: utilColor, fontSize: 28, fontWeight: 800 }}>{Math.round(util)}%</div>
+            <div style={{ color: "#64748B", fontSize: 11 }}>utilized</div>
+          </div>}
+        </div>
+        {lim > 0 && <div style={{ marginTop: 12, background: "#0F1320", borderRadius: 99, height: 8, overflow: "hidden" }}>
+          <div style={{ width: `${Math.min(util,100)}%`, height: "100%", background: utilColor, borderRadius: 99 }} />
+        </div>}
+      </Card>
+      <Card><div style={{ color: "#F1F5F9", fontSize: 13, fontWeight: 600, marginBottom: 4 }}>📅 Statement Closes: Day {state.amzStatementDay || 1} of each month</div><div style={{ color: "#64748B", fontSize: 12 }}>Check this balance against the Amazon statement each month.</div></Card>
+      <div style={{ display: "flex", gap: 10 }}>
+        <button onClick={() => { setAmt(""); setNote(""); setShowCharge(true); }} style={{ flex: 2, background: C+"22", border: `1px solid ${C}44`, color: C, borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 13, fontWeight: 700 }}>+ Log a Charge</button>
+        <button onClick={() => { setCloseDay(state.amzStatementDay || 1); setLimit(state.amzLimit || 0); setBal(state.amzBalance || 0); setShowSettings(true); }} style={{ flex: 1, background: "transparent", border: "1px solid #2D3548", color: "#64748B", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 13 }}>⚙️ Settings</button>
+      </div>
+      <div style={{ color: "#64748B", fontSize: 11 }}>Tip: log Amazon purchases on the Variable tab with Pay From set to Amazon Card, so they also show in your monthly spending. Pay the card from the Accounts tab.</div>
+      {showCharge && (
+        <Modal title="Log Amazon Card Charge" icon="💳" onClose={() => setShowCharge(false)}>
+          <Label>AMOUNT ($)</Label>
+          <input autoFocus type="number" placeholder="0.00" step="0.01" value={amt} onChange={e => setAmt(e.target.value)} style={iStyle({ fontSize: 20, fontWeight: 700 })} />
+          <Label>DESCRIPTION</Label>
+          <input type="text" placeholder="e.g. household items..." value={note} onChange={e => setNote(e.target.value)} style={iStyle()} />
+          <SaveBtn color={C} label="Record Charge" onClick={() => {
+            if (!amt || isNaN(+amt)) return;
+            setState(s => ({ ...s, amzBalance: (s.amzBalance||0) + +amt, payments: [...(s.payments||[]), { id: Date.now(), amount: +amt, from: "expense", to: "amz", note: note || "Amazon Charge", date: new Date().toLocaleDateString() }] }));
+            setShowCharge(false);
+          }} />
+        </Modal>
+      )}
+      {showSettings && (
+        <Modal title="Amazon Card Settings" icon="⚙️" onClose={() => setShowSettings(false)}>
+          <Label>CURRENT BALANCE ($)</Label>
+          <input type="number" step="0.01" value={bal} onChange={e => setBal(e.target.value)} style={iStyle()} />
+          <Label>STATEMENT CLOSING DAY (1-28)</Label>
+          <input type="number" min="1" max="28" value={closeDay} onChange={e => setCloseDay(+e.target.value)} style={iStyle()} />
+          <Label>CREDIT LIMIT ($)</Label>
+          <input type="number" value={limit} onChange={e => setLimit(+e.target.value)} style={iStyle()} />
+          <SaveBtn color={C} label="Save Settings" onClick={() => { if (bal === "" || isNaN(+bal)) return; setState(s => ({ ...s, amzBalance: +bal, amzStatementDay: closeDay, amzLimit: limit })); setShowSettings(false); }} />
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -524,12 +649,39 @@ function ExpensesTab({ state, setState }) {
   const [payFrom, setPayFrom] = useState("cc");
   const year = new Date().getFullYear();
   const [filterM, setFilterM] = useState(new Date().getMonth());
+  const [q, setQ] = useState("");
   const filtered = state.expenseEntries.filter(e => e.month === filterM && e.year === year);
   const total = filtered.reduce((s,e) => s+e.amount, 0);
+  // Search every expense (all months) by category name or note
+  const ql = q.trim().toLowerCase();
+  const hits = ql ? state.expenseEntries.filter(e => {
+    const c = EXPENSE_CATS.find(x => x.id === e.category);
+    return (c && c.label.toLowerCase().includes(ql)) || (e.note || "").toLowerCase().includes(ql);
+  }).slice().sort((a,b) => (b.year*12+b.month) - (a.year*12+a.month) || b.id - a.id) : [];
+  const hitTotal = hits.reduce((s,e) => s+e.amount, 0);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <SectionHead label="EXPENSES" color="#FF6B6B" />
+      <SectionHead label="VARIABLE EXPENSES" color="#FF6B6B" />
+      <input type="text" placeholder="🔍 Search expenses (e.g. personal care, Costco)" value={q} onChange={e => setQ(e.target.value)} style={iStyle()} />
+      {ql && (
+        <Card style={{ borderColor: "#FF6B6B33" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+            <span style={{ color: "#CBD5E1", fontSize: 13, fontWeight: 600 }}>{hits.length} match{hits.length === 1 ? "" : "es"} for "{q.trim()}"</span>
+            <span style={{ color: "#FF6B6B", fontWeight: 800, fontFamily: "monospace" }}>{fmtFull(hitTotal)}</span>
+          </div>
+          {hits.map(e => {
+            const c = EXPENSE_CATS.find(x => x.id === e.category);
+            return (
+              <div key={e.id} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderBottom: "1px solid #2D3548" }}>
+                <span style={{ color: "#94A3B8", fontSize: 12 }}>{MONTHS[e.month]} {e.year} - {c ? c.label : "Other"}{e.note ? ` - ${e.note}` : ""}</span>
+                <span style={{ color: c ? c.color : "#94A3B8", fontWeight: 700, fontFamily: "monospace", fontSize: 12 }}>{fmtFull(e.amount)}</span>
+              </div>
+            );
+          })}
+          <button onClick={() => setQ("")} style={{ marginTop: 8, background: "transparent", border: "1px solid #2D3548", color: "#64748B", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 12 }}>Clear search</button>
+        </Card>
+      )}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {MONTHS.map((m,i) => <Pill key={i} active={filterM===i} color="#FF6B6B" onClick={() => setFilterM(i)}>{m}</Pill>)}
       </div>
@@ -559,14 +711,14 @@ function ExpensesTab({ state, setState }) {
               <div key={e.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 0", borderBottom: "1px solid #1A1F2E", marginTop: 4 }}>
                 <div>
                   <span style={{ color: "#64748B", fontSize: 12 }}>{e.note || "-"}</span>
-                  <span style={{ color: "#475569", fontSize: 10, marginLeft: 6 }}>{e.payFrom === "cc" ? "CC" : e.payFrom === "checking2" ? "CCCU" : "Wealthfront"}</span>
+                  <span style={{ color: "#475569", fontSize: 10, marginLeft: 6 }}>{PAY_LABEL[e.payFrom || "cc"]}</span>
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <span style={{ color: cat.color, fontWeight: 700, fontFamily: "monospace", fontSize: 12 }}>{fmt(e.amount)}</span>
                   <button onClick={() => setState(s => {
                     const entry = s.expenseEntries.find(x => x.id === e.id);
                     const pf = entry?.payFrom || "cc";
-                    return { ...s, expenseEntries: s.expenseEntries.filter(x => x.id !== e.id), ccBalance: pf === "cc" ? Math.max(0, s.ccBalance - e.amount) : s.ccBalance, checkingBalance: pf === "checking" ? s.checkingBalance + e.amount : s.checkingBalance, checking2Balance: pf === "checking2" ? (s.checking2Balance||0) + e.amount : s.checking2Balance };
+                    return applyPay({ ...s, expenseEntries: s.expenseEntries.filter(x => x.id !== e.id) }, pf, e.amount, -1);
                   })} style={{ background: "transparent", border: "none", color: "#EF4444", cursor: "pointer", fontSize: 14 }}>x</button>
                 </div>
               </div>
@@ -594,18 +746,14 @@ function ExpensesTab({ state, setState }) {
             ) : (
               <>
                 <Label>PAY FROM</Label>
-                <div style={{ display: "flex", gap: 8 }}>
-                  {[{ val: "cc", label: "PayPal CC" }, { val: "checking", label: "Wealthfront" }, { val: "checking2", label: "CCCU" }].map(opt => (
-                    <button key={opt.val} onClick={() => setPayFrom(opt.val)} style={{ flex: 1, background: payFrom===opt.val ? cat.color+"33" : "#0F1320", border: `1px solid ${payFrom===opt.val ? cat.color : "#2D3548"}`, color: payFrom===opt.val ? cat.color : "#64748B", borderRadius: 8, padding: "8px 4px", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{opt.label}</button>
-                  ))}
-                </div>
+                <PayPicker value={payFrom} onChange={setPayFrom} color={cat.color} />
               </>
             )}
-            <SaveBtn color={cat.color} label={`Save - ${isRent ? "Deduct from Wealthfront" : payFrom === "cc" ? "Add to CC Balance" : payFrom === "checking2" ? "Deduct from CCCU" : "Deduct from Wealthfront"}`} onClick={() => {
+            <SaveBtn color={cat.color} label={`Save - ${isRent ? "Deduct from Wealthfront" : isCard(payFrom) ? `Add to ${PAY_LABEL[payFrom]} Balance` : `Deduct from ${PAY_LABEL[payFrom]}`}`} onClick={() => {
               if (!amount || isNaN(+amount)) return;
               const amt = +amount;
               const pf = isRent ? "checking" : payFrom;
-              setState(s => ({ ...s, expenseEntries: [...s.expenseEntries, { id: Date.now(), category: modal, type: "expense", amount: amt, note, month: +month, year, payFrom: pf }], ccBalance: pf === "cc" ? s.ccBalance + amt : s.ccBalance, checkingBalance: pf === "checking" ? s.checkingBalance - amt : s.checkingBalance, checking2Balance: pf === "checking2" ? (s.checking2Balance||0) - amt : s.checking2Balance }));
+              setState(s => applyPay({ ...s, expenseEntries: [...s.expenseEntries, { id: Date.now(), category: modal, type: "expense", amount: amt, note, month: +month, year, payFrom: pf }] }, pf, amt, 1));
               setModal(null);
             }} />
           </Modal>
@@ -628,12 +776,15 @@ function RecurringTab({ state, setState }) {
   const [fEvery, setFEvery] = useState(1);
   const [fStart, setFStart] = useState(thisMonth);
   const [fPay, setFPay] = useState("cc");
+  const [view, setView] = useState({ m: thisMonth, y: thisYear });
+  const vm = view.m, vy = view.y;
+  const isCurrent = vm === thisMonth && vy === thisYear;
   const bills = state.recurringBills || [];
   const log = state.recurringLog || {};
-  const logKey = (id) => `${id}-${thisYear}-${thisMonth}`;
+  const logKey = (id) => `${id}-${vy}-${vm}`;
   const isPaid = (id) => !!log[logKey(id)];
   const activeBills = bills.filter(b => b.active !== false);
-  const dueNow = (b) => isDueInMonth(b, thisMonth);
+  const dueNow = (b) => isDueInMonth(b, vm);
   const dueBills = activeBills.filter(dueNow);
   const totalDue = dueBills.reduce((s,b) => s+b.amount, 0);
   const totalPaid = dueBills.filter(b => isPaid(b.id)).reduce((s,b) => s+paidAmount(log, b, logKey(b.id)), 0);
@@ -668,13 +819,19 @@ function RecurringTab({ state, setState }) {
     }
     return new Date(thisYear, thisMonth, b.dueDay);
   };
-  const sorted = [...activeBills].sort((a,b) => { const ad=dueNow(a),bd=dueNow(b); if(ad!==bd) return ad?-1:1; const ap=isPaid(a.id),bp=isPaid(b.id); if(ap!==bp) return ap?1:-1; return a.dueDay-b.dueDay; });
+  // Unpaid bills due this month first, then paid ones, then bills not due this month; A to Z within each group
+  const rank = (b) => !dueNow(b) ? 2 : isPaid(b.id) ? 1 : 0;
+  const sorted = [...activeBills].sort((a,b) => rank(a) - rank(b) || (a.name||"").localeCompare(b.name||"", undefined, { sensitivity: "base" }));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <SectionHead label="RECURRING BILLS" color="#FF922B" />
+      <SectionHead label="FIXED EXPENSES" color="#FF922B" />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+        <div style={{ color: "#CBD5E1", fontSize: 14, fontWeight: 700, marginBottom: 14 }}>{MONTHS[vm]} {vy}</div>
+        <MonthNav view={view} setView={setView} color="#FF922B" />
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-        {[{ label: "Due This Month", value: totalDue, color: "#FF922B" }, { label: "Paid", value: totalPaid, color: "#00C9A7" }, { label: "Still Owed", value: totalDue-totalPaid, color: totalDue-totalPaid > 0.005 ? "#FF6B6B" : "#475569" }].map(c => (
+        {[{ label: `Due in ${MONTHS[vm]}`, value: totalDue, color: "#FF922B" }, { label: "Paid", value: totalPaid, color: "#00C9A7" }, { label: "Still Owed", value: totalDue-totalPaid, color: totalDue-totalPaid > 0.005 ? "#FF6B6B" : "#475569" }].map(c => (
           <Card key={c.label} style={{ textAlign: "center", padding: "12px 8px" }}>
             <div style={{ color: c.color, fontSize: 18, fontWeight: 800, fontFamily: "monospace" }}>{fmt(c.value)}</div>
             <div style={{ color: "#64748B", fontSize: 9, fontWeight: 700, letterSpacing: 1, marginTop: 3 }}>{c.label.toUpperCase()}</div>
@@ -684,7 +841,7 @@ function RecurringTab({ state, setState }) {
       {activeBills.length > 0 && (
         <Card style={{ padding: "12px 16px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-            <span style={{ color: "#CBD5E1", fontSize: 12, fontWeight: 600 }}>{dueBills.filter(b=>isPaid(b.id)).length} of {dueBills.length} paid for {MONTHS[thisMonth]}</span>
+            <span style={{ color: "#CBD5E1", fontSize: 12, fontWeight: 600 }}>{dueBills.filter(b=>isPaid(b.id)).length} of {dueBills.length} paid for {MONTHS[vm]} {vy}</span>
             <span style={{ color: "#00C9A7", fontSize: 12, fontWeight: 700 }}>{Math.round((totalPaid/(totalDue||1))*100)}%</span>
           </div>
           <div style={{ background: "#0F1320", borderRadius: 99, height: 8, overflow: "hidden" }}>
@@ -698,15 +855,16 @@ function RecurringTab({ state, setState }) {
           <span style={{ color: "#FF922B", fontWeight: 800, fontFamily: "monospace", fontSize: 15 }}>{fmtFull(monthlyAvg)}</span>
         </Card>
       )}
-      <button onClick={openAdd} style={{ background: "#FF922B22", border: "1px solid #FF922B44", color: "#FF922B", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>+ Add Recurring Bill</button>
-      {sorted.length === 0 && <Card style={{ textAlign: "center", padding: 32 }}><div style={{ fontSize: 32, marginBottom: 8 }}>🔁</div><div style={{ color: "#64748B", fontSize: 14 }}>No recurring bills yet.</div></Card>}
+      <button onClick={openAdd} style={{ background: "#FF922B22", border: "1px solid #FF922B44", color: "#FF922B", borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>+ Add Fixed Expense</button>
+      {sorted.length === 0 && <Card style={{ textAlign: "center", padding: 32 }}><div style={{ fontSize: 32, marginBottom: 8 }}>🔁</div><div style={{ color: "#64748B", fontSize: 14 }}>No fixed expenses yet.</div></Card>}
       {sorted.map(bill => {
         const paid = isPaid(bill.id);
         const due = dueNow(bill);
         const every = billEvery(bill);
         const next = nextCharge(bill);
         const days = due ? daysUntilDue(bill.dueDay) : Math.ceil((next - now) / 86400000);
-        const urgent = due && !paid && days <= 3;
+        const urgent = isCurrent && due && !paid && days <= 3;
+        const when = !isCurrent ? (due ? `Due ${MONTHS[vm]} ${bill.dueDay}` : `Not due in ${MONTHS[vm]}`) : due ? `Due in ${days}d` : `Next charge ${MONTHS[next.getMonth()]} ${next.getDate()}`;
         const cat = EXPENSE_CATS.find(c => c.id === bill.category);
         return (
           <Card key={bill.id} style={{ borderColor: paid ? "#00C9A722" : urgent ? "#FF6B6B44" : "#2D3548", opacity: paid || !due ? 0.75 : 1 }}>
@@ -717,7 +875,7 @@ function RecurringTab({ state, setState }) {
                   <span style={{ color: paid ? "#64748B" : "#F1F5F9", fontSize: 14, fontWeight: 600, textDecoration: paid ? "line-through" : "none" }}>{bill.name}</span>
                   {urgent && <span style={{ background: "#FF6B6B22", border: "1px solid #FF6B6B44", color: "#FF6B6B", fontSize: 9, fontWeight: 700, borderRadius: 4, padding: "1px 5px" }}>DUE SOON</span>}
                 </div>
-                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - {PAY_LABEL[bill.payFrom || "cc"]} - {due ? `Due in ${days}d` : `Next charge ${MONTHS[next.getMonth()]} ${next.getDate()}`}</div>
+                <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{cat?.label} - {PAY_LABEL[bill.payFrom || "cc"]} - {when}</div>
                 {every > 1 && <div style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{FREQS.find(f => f.every === every)?.label} - {fmtFull(bill.amount / every)}/mo</div>}
               </div>
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
@@ -733,7 +891,7 @@ function RecurringTab({ state, setState }) {
         );
       })}
       {showAdd && (
-        <Modal title={editBill ? "Edit Bill" : "Add Recurring Bill"} icon={fIcon} onClose={() => setShowAdd(false)}>
+        <Modal title={editBill ? "Edit Fixed Expense" : "Add Fixed Expense"} icon={fIcon} onClose={() => setShowAdd(false)}>
           <Label>ICON</Label>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
             {BILL_ICONS.map(ic => <button key={ic} onClick={() => setFIcon(ic)} style={{ background: fIcon===ic ? "#FF922B33" : "#0F1320", border: `1px solid ${fIcon===ic ? "#FF922B" : "#2D3548"}`, borderRadius: 6, padding: "4px 7px", cursor: "pointer", fontSize: 16 }}>{ic}</button>)}
@@ -759,11 +917,7 @@ function RecurringTab({ state, setState }) {
           <Label>DUE DAY OF MONTH</Label>
           <input type="number" min="1" max="28" value={fDue} onChange={e => setFDue(+e.target.value)} style={iStyle()} />
           <Label>PAID FROM</Label>
-          <div style={{ display: "flex", gap: 8 }}>
-            {[{ val: "cc", label: "PayPal CC" }, { val: "checking", label: "Wealthfront" }, { val: "checking2", label: "CCCU" }].map(opt => (
-              <button key={opt.val} onClick={() => setFPay(opt.val)} style={{ flex: 1, background: fPay===opt.val ? "#FF922B33" : "#0F1320", border: `1px solid ${fPay===opt.val ? "#FF922B" : "#2D3548"}`, color: fPay===opt.val ? "#FF922B" : "#64748B", borderRadius: 8, padding: "8px 4px", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{opt.label}</button>
-            ))}
-          </div>
+          <PayPicker value={fPay} onChange={setFPay} color="#FF922B" />
           <SaveBtn color="#FF922B" label={editBill ? "Save Changes" : "Add Bill"} onClick={saveBill} />
         </Modal>
       )}
@@ -780,6 +934,13 @@ function K401Tab({ state, setState }) {
   const [period, setPeriod] = useState("1");
   const [month, setMonth] = useState(new Date().getMonth());
   const [newBal, setNewBal] = useState("");
+  const [hsaModal, setHsaModal] = useState(null); // "add" | "bal"
+  const [hsaAmt, setHsaAmt] = useState("");
+  const [hsaNote, setHsaNote] = useState("");
+  const [hsaMonth, setHsaMonth] = useState(new Date().getMonth());
+  const hsaEntries = (state.hsaEntries || []).slice().reverse();
+  const hsaYtd = (state.hsaEntries || []).filter(e => e.year === year).reduce((s,e) => s+e.amount, 0);
+  const H = "#22B8CF";
   const entries = state.k401Entries.slice().reverse();
   const ytdTotal = state.k401Entries.filter(e => e.year === year).reduce((s,e) => s+e.amount, 0);
   const IRS_LIMIT = 23500;
@@ -832,6 +993,59 @@ function K401Tab({ state, setState }) {
             </div>
           ))}
         </Card>
+      )}
+      <div style={{ marginTop: 10 }}><SectionHead label="HSA (HEALTH SAVINGS ACCOUNT)" color={H} /></div>
+      <Card style={{ borderColor: H + "33" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>HSA BALANCE</div>
+            <div style={{ color: H, fontSize: 30, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>{fmtFull(state.hsaBalance || 0)}</div>
+            <div style={{ color: "#64748B", fontSize: 11, marginTop: 4 }}>YTD contributed: {fmtFull(hsaYtd)}</div>
+          </div>
+          <button onClick={() => { setNewBal(state.hsaBalance || 0); setHsaModal("bal"); }} style={{ background: H+"22", border: `1px solid ${H}44`, color: H, borderRadius: 8, padding: "8px 14px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>Update</button>
+        </div>
+      </Card>
+      <button onClick={() => { setHsaMonth(new Date().getMonth()); setHsaAmt(""); setHsaNote(""); setHsaModal("add"); }} style={{ background: H+"22", border: `1px solid ${H}44`, color: H, borderRadius: 10, padding: 12, cursor: "pointer", fontSize: 14, fontWeight: 700 }}>+ Log HSA Contribution</button>
+      {hsaEntries.length > 0 && (
+        <Card>
+          <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, letterSpacing: 1, marginBottom: 10 }}>HSA LOG</div>
+          {hsaEntries.map(e => (
+            <div key={e.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: "1px solid #2D3548" }}>
+              <div>
+                <div style={{ color: "#CBD5E1", fontSize: 13 }}>{MONTHS[e.month]} {e.year}</div>
+                {e.note && <div style={{ color: "#64748B", fontSize: 11 }}>{e.note}</div>}
+              </div>
+              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <span style={{ color: H, fontWeight: 700, fontFamily: "monospace" }}>{fmtFull(e.amount)}</span>
+                <button onClick={() => setState(s => ({ ...s, hsaEntries: (s.hsaEntries||[]).filter(x => x.id !== e.id) }))} style={{ background: "transparent", border: "none", color: "#EF4444", cursor: "pointer", fontSize: 14 }}>x</button>
+              </div>
+            </div>
+          ))}
+        </Card>
+      )}
+      {hsaModal === "bal" && (
+        <Modal title="Update HSA Balance" icon="🩺" onClose={() => setHsaModal(null)}>
+          <Label>CURRENT HSA BALANCE ($)</Label>
+          <input autoFocus type="number" value={newBal} onChange={e => setNewBal(e.target.value)} style={iStyle({ fontSize: 22, fontWeight: 700 })} />
+          <SaveBtn color={H} label="Save Balance" onClick={() => { if (newBal === "" || isNaN(+newBal)) return; setState(s => ({ ...s, hsaBalance: +newBal })); setHsaModal(null); }} />
+        </Modal>
+      )}
+      {hsaModal === "add" && (
+        <Modal title="Log HSA Contribution" icon="🩺" onClose={() => setHsaModal(null)}>
+          <Label>MONTH</Label>
+          <select value={hsaMonth} onChange={e => setHsaMonth(+e.target.value)} style={iStyle()}>
+            {MONTHS.map((m,i) => <option key={i} value={i}>{m} {year}</option>)}
+          </select>
+          <Label>AMOUNT WITHHELD ($)</Label>
+          <input autoFocus type="number" placeholder="0.00" step="0.01" value={hsaAmt} onChange={e => setHsaAmt(e.target.value)} style={iStyle({ fontSize: 20, fontWeight: 700 })} />
+          <Label>NOTE (optional)</Label>
+          <input type="text" value={hsaNote} onChange={e => setHsaNote(e.target.value)} style={iStyle()} />
+          <SaveBtn color={H} label="Save Contribution" onClick={() => {
+            if (!hsaAmt || isNaN(+hsaAmt)) return;
+            setState(s => ({ ...s, hsaEntries: [...(s.hsaEntries||[]), { id: Date.now(), month: +hsaMonth, year, amount: +hsaAmt, note: hsaNote }] }));
+            setHsaModal(null);
+          }} />
+        </Modal>
       )}
       {showBalEdit && (
         <Modal title="Update 401(k) Balance" icon="🏦" onClose={() => setShowBalEdit(false)}>
@@ -960,7 +1174,7 @@ export default function App() {
             <span style={{ fontSize: 22 }}>💵</span>
             <div>
               <h1 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Money Dashboard</h1>
-              <div style={{ color: "#475569", fontSize: 11 }}>Income - Expenses - Accounts - 401(k)</div>
+              <div style={{ color: "#475569", fontSize: 11 }}>Income - Expenses - Accounts - Savings</div>
             </div>
             <BackupBar state={state} setState={setState} />
           </div>
